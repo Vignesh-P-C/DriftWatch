@@ -50,7 +50,7 @@ async function runCheckOnce(pathA: string, pathB: string): Promise<void> {
   console.log(`\nFound ${candidates.length} conflict candidate(s):\n`);
   const reasoningProvider = getReasoningProvider();
   if (!reasoningProvider) {
-    console.log("(No LLM provider configured — showing raw conflict candidates only. Set GEMINI_API_KEY in .env to enable explanations.)\n");
+    console.log("(No LLM provider configured — showing raw conflict candidates only. Set GEMINI_API_KEY, or DRIFTWATCH_LLM_PROVIDER=ollama, in .env to enable explanations.)\n");
   }
 
   for (const c of candidates) {
