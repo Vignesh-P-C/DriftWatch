@@ -100,7 +100,7 @@ export function watch(pathA: string, pathB: string): void {
 
   console.log(`Watching ${pathA} and ${pathB} for changes...`);
   if (!reasoningProvider) {
-    console.log("(No LLM provider configured — showing raw conflict candidates only. Set GEMINI_API_KEY in .env to enable explanations.)");
+    console.log("(No LLM provider configured — showing raw conflict candidates only. Set GEMINI_API_KEY, or DRIFTWATCH_LLM_PROVIDER=ollama, in .env to enable explanations.)");
   }
   runCheck(pathA, pathB).catch((err) => console.error("Initial check failed:", err));
 }

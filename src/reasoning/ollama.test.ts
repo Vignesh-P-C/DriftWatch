@@ -36,7 +36,7 @@ describe("OllamaReasoningProvider", () => {
       expect.objectContaining({ method: "POST" })
     );
     const body = JSON.parse(fetchMock.mock.calls[0][1].body);
-    expect(body.model).toBe("llama3.1");
+    expect(body.model).toBe("qwen2.5-coder");
     expect(body.stream).toBe(false);
   });
 

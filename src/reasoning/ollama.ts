@@ -19,7 +19,7 @@ export class OllamaReasoningProvider implements ReasoningProvider {
 
   constructor(options: OllamaOptions = {}) {
     this.host = options.host ?? "http://localhost:11434";
-    this.model = options.model ?? "llama3.1";
+    this.model = options.model ?? "qwen2.5-coder";
   }
 
   async explainConflict(candidate: ConflictCandidate): Promise<ConflictExplanation> {
