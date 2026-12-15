@@ -1,15 +1,15 @@
 {
   "name": "driftwatch",
   "version": "1.0.0",
-  "description": "",
+  "description": "Semantic conflict detection across parallel git worktrees: warns when a change in one worktree will break code in another before git sees a textual conflict.",
   "main": "index.js",
   "scripts": {
     "test": "vitest run",
     "dev": "tsx src/cli/index.ts",
     "build": "tsc"
   },
-  "keywords": [],
-  "author": "",
+  "keywords": ["git", "worktree", "semantic-conflict", "tree-sitter", "ai-agents", "static-analysis"],
+  "author": "Vignesh",
   "license": "MIT",
   "type": "commonjs",
   "devDependencies": {
