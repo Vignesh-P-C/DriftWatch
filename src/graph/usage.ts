@@ -1,6 +1,7 @@
 import Parser from "tree-sitter";
 import TypeScript from "tree-sitter-typescript";
 import { readFileSync } from "node:fs";
+import { parseSource } from "./parse.js";
 import { walkDirectory } from "./walker.js";
 
 const language = TypeScript.typescript;
@@ -145,7 +146,7 @@ export function findUsagesInFile(filePath: string, names: string[]): UsageLocati
   const parser = new Parser();
   parser.setLanguage(language);
   const source = readFileSync(filePath, "utf8");
-  const tree = parser.parse(source);
+  const tree = parseSource(parser, source);
 
   const imports = collectImports(tree.rootNode);
   const locals = collectLocalDeclarations(tree.rootNode);
@@ -190,7 +191,12 @@ export function findUsagesInWorktree(worktreePath: string, names: string[]): Usa
 
   const usages: UsageLocation[] = [];
   walkDirectory(worktreePath, (filePath) => {
-    usages.push(...findUsagesInFile(filePath, names));
+    try {
+      usages.push(...findUsagesInFile(filePath, names));
+    } catch (err) {
+      // One unreadable or unparsable file must not abort the whole check.
+      console.warn(`[driftwatch] skipped ${filePath}: ${(err as Error).message}`);
+    }
   });
   return usages;
 }

@@ -2,6 +2,7 @@ import Parser from "tree-sitter";
 import TypeScript from "tree-sitter-typescript";
 import { readFileSync } from "node:fs";
 import { CodeSymbol, SymbolGraph, SymbolKind, addSymbol } from "./types.js";
+import { parseSource } from "./parse.js";
 
 const language = TypeScript.typescript;
 
@@ -31,7 +32,7 @@ export function extractSymbolsFromFile(filePath: string): CodeSymbol[] {
   parser.setLanguage(language);
 
   const source = readFileSync(filePath, "utf8");
-  const tree = parser.parse(source);
+  const tree = parseSource(parser, source);
   const matches = declarationQuery.matches(tree.rootNode);
   const symbols: CodeSymbol[] = [];
 
