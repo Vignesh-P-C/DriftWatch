@@ -42,4 +42,13 @@ describe("nested scope shadowing", () => {
   it("a property read of an imported namespace inside a function is not a shadowing local", () => {
     expect(bindingOf(`import * as h from "./helpers";\nfunction g() { const fakeNow = h.fakeNow; fakeNow(); }\n`)).not.toEqual(["local"]);
   });
+  it("a deeper member chain on an imported namespace is not a shadowing local", () => {
+    expect(bindingOf(`import * as h from "./helpers";\nfunction g() { const fakeNow = h.api.fakeNow; fakeNow(); }\n`)).not.toEqual(["local"]);
+  });
+  it("destructuring an imported namespace directly is not a shadowing local", () => {
+    expect(bindingOf(`import * as h from "./helpers";\nfunction g() { const { fakeNow } = h; fakeNow(); }\n`)).not.toEqual(["local"]);
+  });
+  it("destructuring an ordinary object is still local", () => {
+    expect(bindingOf(`function g(o: any) { const { fakeNow } = o; fakeNow(); }\n`)).toEqual(["local"]);
+  });
 });

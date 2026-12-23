@@ -334,6 +334,13 @@ const SCOPE_FUNCTION_TYPES = new Set([
   "generator_function", "generator_function_declaration", "method_definition",
 ]);
 
+/** Leftmost identifier of a member chain: `a` for `a.b.c`. */
+function rootIdentifier(node: Parser.SyntaxNode | null): string | undefined {
+  let cur = node;
+  while (cur && cur.type === "member_expression") cur = cur.childForFieldName("object");
+  return cur?.type === "identifier" ? cur.text : undefined;
+}
+
 /** Names bound directly inside one block: hoisted function/class declarations and let/const/var (incl. destructuring). */
 function namesDeclaredInBlock(block: Parser.SyntaxNode, out: Set<string>, imports: Map<string, Binding>): void {
   for (const child of block.namedChildren) {
@@ -351,9 +358,10 @@ function namesDeclaredInBlock(block: Parser.SyntaxNode, out: Set<string>, import
         const isModuleBinding =
           init !== null &&
           (moduleCallSpec(init) !== undefined ||
+            (init.type === "identifier" && imports.has(init.text)) ||
             (init.type === "member_expression" &&
               (moduleCallSpec(init.childForFieldName("object")) !== undefined ||
-                imports.has(init.childForFieldName("object")?.text ?? ""))));
+                imports.has(rootIdentifier(init) ?? ""))));
         if (target && !isModuleBinding) {
           const found: string[] = [];
           patternNames(target, found);
