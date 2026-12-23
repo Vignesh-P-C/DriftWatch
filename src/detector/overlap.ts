@@ -1,4 +1,5 @@
-import { posix, relative, sep } from "node:path";
+import { existsSync, readFileSync, statSync } from "node:fs";
+import { join, posix, relative, sep } from "node:path";
 import { CodeSymbol, SymbolGraph } from "../graph/types.js";
 import { findUsagesInWorktree, UsageLocation } from "../graph/usage.js";
 
@@ -18,11 +19,67 @@ function stripExtension(path: string): string {
   return path.replace(/\.(d\.)?(tsx?|jsx?|mjs|cjs)$/, "");
 }
 
-/** Does import specifier `spec`, written inside `usageRel`, point at the file `changedRel`? */
-function specResolvesTo(spec: string, usageRel: string, changedRel: string): boolean {
-  const target = stripExtension(posix.normalize(posix.join(posix.dirname(usageRel), spec)));
+const EXTENSIONS = [".ts", ".tsx", ".d.ts", ".js", ".jsx", ".mjs", ".cjs"];
+const REEXPORT = /\bexport\s+(?:\*|\{[^}]*\}|type\s+\{[^}]*\})(?:\s+as\s+\w+)?\s*from\b/;
+
+/** Normalizes a repo-relative posix path: no "./" prefix, no trailing slash, "" for the root. */
+function cleanRel(path: string): string {
+  const n = posix.normalize(path).replace(/\/+$/, "");
+  return n === "." ? "" : n;
+}
+
+function isFile(path: string): boolean {
+  try {
+    return existsSync(path) && statSync(path).isFile();
+  } catch {
+    return false;
+  }
+}
+
+/** Finds the file an import target (extension-less, repo-relative) points at, in any of `roots`. */
+function findTargetFile(target: string, roots: string[]): string | undefined {
+  const base = stripExtension(target);
+  const index = base ? `${base}/index` : "index";
+  const candidates = [target, ...EXTENSIONS.map((e) => base + e), ...EXTENSIONS.map((e) => index + e)];
+  for (const root of roots) {
+    for (const cand of candidates) {
+      if (cand && isFile(join(root, cand))) return join(root, cand);
+    }
+  }
+  return undefined;
+}
+
+function isBarrel(file: string): boolean {
+  try {
+    return REEXPORT.test(readFileSync(file, "utf8"));
+  } catch {
+    return true; // unreadable: unknown, keep
+  }
+}
+
+/**
+ * Does import specifier `spec`, written inside `usageRel`, point at the file `changedRel`?
+ * A target that is an index/barrel that re-exports, or an index that cannot be found,
+ * is treated as unknown and kept (recall over precision).
+ */
+function specResolvesTo(
+  spec: string,
+  usageRel: string,
+  changedRel: string,
+  roots: string[] = []
+): boolean {
+  const joined = cleanRel(posix.join(posix.dirname(usageRel), spec));
+  const target = stripExtension(joined);
   const changed = stripExtension(changedRel);
-  return target === changed || `${target}/index` === changed;
+  const index = target ? `${target}/index` : "index";
+  if (target === changed || index === changed) return true;
+
+  const file = findTargetFile(joined, roots);
+  if (file) return isBarrel(file);
+
+  // Nothing found on disk. A directory-style specifier (".", "..", trailing slash, ./index,
+  // or no extension) could be a barrel we cannot see: keep it.
+  return /(^|\/)index$/.test(target) || /\/$/.test(spec) || /^\.{1,2}$/.test(spec);
 }
 
 /**
@@ -55,13 +112,13 @@ export function isUsageOfSymbol(
   // Functions and classes. A member call (x.name()) only counts when x is an
   // import of the very file that changed (import * as x from "./changed.js").
   if (usage.style === "member") {
-    return binding.kind === "relative" && specResolvesTo(binding.spec, usageRel, changedRel);
+    return binding.kind === "relative" && specResolvesTo(binding.spec, usageRel, changedRel, [otherRoot, changedRoot]);
   }
 
   // Direct calls (name()) and constructions (new Name()).
   switch (binding.kind) {
     case "relative":
-      return specResolvesTo(binding.spec, usageRel, changedRel);
+      return specResolvesTo(binding.spec, usageRel, changedRel, [otherRoot, changedRoot]);
     case "package":
       return false; // comes from an npm package, not from this repo
     case "local":
@@ -83,6 +140,9 @@ function detectOneDirection(
 
   const usages = findUsagesInWorktree(otherWorktreePath, changedNames);
   const candidates: ConflictCandidate[] = [];
+  // One candidate per (usage location, changed symbol file + name). A usage that
+  // matches symbols in several changed files is reported once per file.
+  const seen = new Set<string>();
 
   for (const usage of usages) {
     const changedSymbols = changedGraph.get(usage.name);
@@ -90,6 +150,10 @@ function detectOneDirection(
 
     for (const changedSymbol of changedSymbols) {
       if (!isUsageOfSymbol(usage, changedSymbol, changedWorktreePath, otherWorktreePath)) continue;
+
+      const key = [usage.filePath, usage.line, usage.style ?? "", usage.name, changedSymbol.filePath].join("\0");
+      if (seen.has(key)) continue;
+      seen.add(key);
 
       candidates.push({
         symbolName: usage.name,

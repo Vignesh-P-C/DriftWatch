@@ -39,3 +39,11 @@ describe("files larger than tree-sitter's default 32KB buffer", () => {
     expect(usages[0].name).toBe("bigDecl");
   });
 });
+
+import { parseSource, MAX_SOURCE_CHARS } from "./parse.js";
+import ParserCtor from "tree-sitter";
+describe("parseSource size guard", () => {
+  it("refuses absurdly large sources instead of hanging", () => {
+    expect(() => parseSource(new ParserCtor(), "x".repeat(MAX_SOURCE_CHARS + 1))).toThrow(/too large/);
+  });
+});

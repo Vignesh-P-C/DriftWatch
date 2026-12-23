@@ -50,3 +50,4 @@ context/
 .claude/settings.local.json
 DRIFTWATCH_ALERTS.md
 Notes/
+.claude/worktrees/
