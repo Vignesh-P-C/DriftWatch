@@ -20,7 +20,7 @@ function stripExtension(path: string): string {
 }
 
 const EXTENSIONS = [".ts", ".tsx", ".d.ts", ".js", ".jsx", ".mjs", ".cjs"];
-const REEXPORT = /\bexport\s+(?:\*|\{[^}]*\}|type\s+\{[^}]*\})(?:\s+as\s+\w+)?\s*from\b/;
+const REEXPORT = /\bexport\s+(?:type\s+)?(?:\*|\{[^}]*\})(?:\s+as\s+\w+)?\s*from\b|\bexport\s*=\s*require\s*\(|\bmodule\.exports\s*=\s*require\s*\(/;
 
 /** Normalizes a repo-relative posix path: no "./" prefix, no trailing slash, "" for the root. */
 function cleanRel(path: string): string {
@@ -151,7 +151,7 @@ function detectOneDirection(
     for (const changedSymbol of changedSymbols) {
       if (!isUsageOfSymbol(usage, changedSymbol, changedWorktreePath, otherWorktreePath)) continue;
 
-      const key = [usage.filePath, usage.line, usage.style ?? "", usage.name, changedSymbol.filePath].join("\0");
+      const key = [usage.filePath, usage.line, usage.style ?? "", usage.name, changedSymbol.filePath, changedSymbol.kind, changedSymbol.kind === "method" ? changedSymbol.startLine : 0].join("\0");
       if (seen.has(key)) continue;
       seen.add(key);
 

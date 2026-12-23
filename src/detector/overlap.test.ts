@@ -129,11 +129,16 @@ describe("real conflicts that must still be reported", () => {
   });
 });
 
-describe("known limitations (documented, not fixed)", () => {
-  it("does not follow aliased imports: a call through `import { add as plus }` is not detected", () => {
+describe("aliased imports", () => {
+  it("follows `import { add as plus }`: a call to the alias is a usage of `add`", () => {
     write(changedRoot, "src/util.ts", "export function add(a: number) {}\n");
     write(otherRoot, "src/a.ts", `import { add as plus } from "./util.js";\nplus(1);\n`);
-    // Usage detection searches for the declared name ("add"); the alias ("plus") is invisible to it.
+    expect(run(graphOf(changedRoot, "src/util.ts", "add", "function"))).toHaveLength(1);
+  });
+  it("still drops an aliased import from a different file", () => {
+    write(changedRoot, "src/util.ts", "export function add(a: number) {}\n");
+    write(otherRoot, "src/a.ts", `import { add as plus } from "./other.js";\nplus(1);\n`);
+    write(otherRoot, "src/other.ts", "export function add() {}\n");
     expect(run(graphOf(changedRoot, "src/util.ts", "add", "function"))).toEqual([]);
   });
 });
