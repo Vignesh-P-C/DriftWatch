@@ -119,3 +119,16 @@ describe("top-level variables are local only when function-like", () => {
     expect(bindingOf(`function foo() {}\nfoo();\n`)).toEqual({ kind: "local" });
   });
 });
+
+describe("builtin subpaths and CommonJS barrels", () => {
+  it("a bare local-looking subpath that merely starts with a builtin name is not a package", () => {
+    const f = join(root, "t.ts");
+    writeFileSync(f, `import { foo } from "util/helpers";\nfoo();\n`, "utf8");
+    expect(findUsagesInFile(f, ["foo"]).map((u) => u.binding?.kind)).not.toEqual(["package"]);
+  });
+  it("a real builtin subpath is a package", () => {
+    const f = join(root, "t.ts");
+    writeFileSync(f, `import { readFile } from "fs/promises";\nreadFile();\n`, "utf8");
+    expect(findUsagesInFile(f, ["readFile"]).map((u) => u.binding?.kind)).toEqual(["package"]);
+  });
+});

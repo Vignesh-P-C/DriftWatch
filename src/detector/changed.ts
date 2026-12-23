@@ -28,7 +28,8 @@ export function buildChangedSymbolGraph(
     let symbols;
     try {
       symbols = extractSymbolsFromFile(fullPath);
-    } catch {
+    } catch (err) {
+      console.warn(`[driftwatch] could not read symbols from ${relativeFilePath}: ${(err as Error).message}`);
       continue;
     }
 

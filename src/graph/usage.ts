@@ -89,7 +89,11 @@ function nearestDependencies(dir: string): Set<string> | null {
         const deps = new Set<string>();
         for (const field of ["dependencies", "devDependencies", "peerDependencies", "optionalDependencies"]) {
           const section = json[field];
-          if (section && typeof section === "object") for (const k of Object.keys(section)) deps.add(k);
+          if (section && typeof section === "object") for (const [k, v] of Object.entries(section as Record<string, unknown>)) {
+            // workspace:/file:/link: dependencies are local source in this repo, not npm packages
+            if (typeof v === "string" && /^(workspace|file|link|portal):/.test(v)) continue;
+            deps.add(k);
+          }
         }
         result = deps;
         break;
@@ -125,7 +129,7 @@ const BUILTINS = new Set(builtinModules);
  */
 function classifySpecifier(spec: string, filePath: string | undefined): Binding {
   if (spec.startsWith(".")) return { kind: "relative", spec };
-  if (spec.startsWith("node:") || BUILTINS.has(spec) || BUILTINS.has(spec.split("/")[0])) return { kind: "package" };
+  if (spec.startsWith("node:") || BUILTINS.has(spec)) return { kind: "package" };
   const name = packageNameOf(spec);
   if (!name) return { kind: "unknown" };
   const deps = filePath ? nearestDependencies(dirname(resolve(filePath))) : null;
@@ -187,7 +191,8 @@ function patternNames(pattern: Parser.SyntaxNode, out: string[]): void {
       if (v) patternNames(v, out);
       break;
     }
-    case "assignment_pattern": {
+    case "assignment_pattern":
+    case "object_assignment_pattern": {
       const l = pattern.childForFieldName("left");
       if (l) patternNames(l, out);
       break;
@@ -329,8 +334,15 @@ const SCOPE_FUNCTION_TYPES = new Set([
   "generator_function", "generator_function_declaration", "method_definition",
 ]);
 
+/** Leftmost identifier of a member chain: `a` for `a.b.c`. */
+function rootIdentifier(node: Parser.SyntaxNode | null): string | undefined {
+  let cur = node;
+  while (cur && cur.type === "member_expression") cur = cur.childForFieldName("object");
+  return cur?.type === "identifier" ? cur.text : undefined;
+}
+
 /** Names bound directly inside one block: hoisted function/class declarations and let/const/var (incl. destructuring). */
-function namesDeclaredInBlock(block: Parser.SyntaxNode, out: Set<string>): void {
+function namesDeclaredInBlock(block: Parser.SyntaxNode, out: Set<string>, imports: Map<string, Binding>): void {
   for (const child of block.namedChildren) {
     const node = child.type === "export_statement" ? child.childForFieldName("declaration") : child;
     if (!node) continue;
@@ -340,7 +352,17 @@ function namesDeclaredInBlock(block: Parser.SyntaxNode, out: Set<string>): void 
     } else if (node.type === "lexical_declaration" || node.type === "variable_declaration") {
       for (const d of node.namedChildren) {
         const target = d.type === "variable_declarator" ? d.childForFieldName("name") : null;
-        if (target) {
+        // `const { foo } = require("./x")` / `await import("./x")` inside a function binds an
+        // import, not a shadowing local: leave it unresolved so the usage is kept.
+        const init = d.type === "variable_declarator" ? unwrap(d.childForFieldName("value")) : null;
+        const isModuleBinding =
+          init !== null &&
+          (moduleCallSpec(init) !== undefined ||
+            (init.type === "identifier" && imports.has(init.text)) ||
+            (init.type === "member_expression" &&
+              (moduleCallSpec(init.childForFieldName("object")) !== undefined ||
+                imports.has(rootIdentifier(init) ?? ""))));
+        if (target && !isModuleBinding) {
           const found: string[] = [];
           patternNames(target, found);
           for (const f of found) out.add(f);
@@ -355,10 +377,10 @@ function namesDeclaredInBlock(block: Parser.SyntaxNode, out: Set<string>): void 
  * (parameter, declaration inside a block, destructuring). The file's top level is
  * handled separately by collectLocalDeclarations. A nested binding shadows any import.
  */
-function isNestedLocal(node: Parser.SyntaxNode, name: string): boolean {
+function isNestedLocal(node: Parser.SyntaxNode, name: string, imports: Map<string, Binding>): boolean {
   for (let cur = node.parent; cur && cur.type !== "program"; cur = cur.parent) {
     const names = new Set<string>();
-    if (cur.type === "statement_block") namesDeclaredInBlock(cur, names);
+    if (cur.type === "statement_block") namesDeclaredInBlock(cur, names, imports);
     if (SCOPE_FUNCTION_TYPES.has(cur.type)) {
       const params = cur.childForFieldName("parameters") ?? cur.childForFieldName("parameter");
       if (params) {
@@ -383,6 +405,27 @@ function isNestedLocal(node: Parser.SyntaxNode, name: string): boolean {
   return false;
 }
 
+/** local name -> imported name for `import { add as plus }`. */
+function collectImportAliases(root: Parser.SyntaxNode): Map<string, string> {
+  const aliases = new Map<string, string>();
+  for (const node of root.namedChildren) {
+    if (node.type !== "import_statement") continue;
+    for (const clause of node.namedChildren) {
+      if (clause.type !== "import_clause") continue;
+      for (const part of clause.namedChildren) {
+        if (part.type !== "named_imports") continue;
+        for (const spec of part.namedChildren) {
+          if (spec.type !== "import_specifier") continue;
+          const alias = spec.childForFieldName("alias");
+          const name = spec.childForFieldName("name");
+          if (alias && name && alias.text !== name.text) aliases.set(alias.text, name.text);
+        }
+      }
+    }
+  }
+  return aliases;
+}
+
 export function findUsagesInFile(filePath: string, names: string[]): UsageLocation[] {
   if (names.length === 0) return [];
 
@@ -394,7 +437,12 @@ export function findUsagesInFile(filePath: string, names: string[]): UsageLocati
   const imports = collectImports(tree.rootNode, filePath);
   const locals = collectLocalDeclarations(tree.rootNode);
 
-  const query = buildUsageQuery(names);
+  // `import { add as plus }`: calls to `plus` are usages of `add`.
+  const aliasToImported = new Map<string, string>();
+  for (const [local, imported] of collectImportAliases(tree.rootNode)) {
+    if (names.includes(imported)) aliasToImported.set(local, imported);
+  }
+  const query = buildUsageQuery([...names, ...aliasToImported.keys()]);
   const usages: UsageLocation[] = [];
 
   for (const match of query.matches(tree.rootNode)) {
@@ -404,11 +452,11 @@ export function findUsagesInFile(filePath: string, names: string[]): UsageLocati
 
       if (capture.name === "direct.name" || capture.name === "new.name") {
         usages.push({
-          name,
+          name: aliasToImported.get(name) ?? name,
           filePath,
           line,
           style: capture.name === "direct.name" ? "direct" : "new",
-          binding: isNestedLocal(capture.node, name) ? { kind: "local" } : resolveBinding(name, imports, locals),
+          binding: isNestedLocal(capture.node, name, imports) ? { kind: "local" } : resolveBinding(name, imports, locals),
         });
       } else if (capture.name === "newmember.name") {
         // new ns.Foo() / new a.b.Foo(): capture.node.parent is the member_expression.
