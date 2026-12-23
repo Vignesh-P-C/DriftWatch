@@ -335,7 +335,7 @@ const SCOPE_FUNCTION_TYPES = new Set([
 ]);
 
 /** Names bound directly inside one block: hoisted function/class declarations and let/const/var (incl. destructuring). */
-function namesDeclaredInBlock(block: Parser.SyntaxNode, out: Set<string>): void {
+function namesDeclaredInBlock(block: Parser.SyntaxNode, out: Set<string>, imports: Map<string, Binding>): void {
   for (const child of block.namedChildren) {
     const node = child.type === "export_statement" ? child.childForFieldName("declaration") : child;
     if (!node) continue;
@@ -353,7 +353,7 @@ function namesDeclaredInBlock(block: Parser.SyntaxNode, out: Set<string>): void 
           (moduleCallSpec(init) !== undefined ||
             (init.type === "member_expression" &&
               (moduleCallSpec(init.childForFieldName("object")) !== undefined ||
-                init.childForFieldName("object")?.type === "identifier")));
+                imports.has(init.childForFieldName("object")?.text ?? ""))));
         if (target && !isModuleBinding) {
           const found: string[] = [];
           patternNames(target, found);
@@ -369,10 +369,10 @@ function namesDeclaredInBlock(block: Parser.SyntaxNode, out: Set<string>): void 
  * (parameter, declaration inside a block, destructuring). The file's top level is
  * handled separately by collectLocalDeclarations. A nested binding shadows any import.
  */
-function isNestedLocal(node: Parser.SyntaxNode, name: string): boolean {
+function isNestedLocal(node: Parser.SyntaxNode, name: string, imports: Map<string, Binding>): boolean {
   for (let cur = node.parent; cur && cur.type !== "program"; cur = cur.parent) {
     const names = new Set<string>();
-    if (cur.type === "statement_block") namesDeclaredInBlock(cur, names);
+    if (cur.type === "statement_block") namesDeclaredInBlock(cur, names, imports);
     if (SCOPE_FUNCTION_TYPES.has(cur.type)) {
       const params = cur.childForFieldName("parameters") ?? cur.childForFieldName("parameter");
       if (params) {
@@ -448,7 +448,7 @@ export function findUsagesInFile(filePath: string, names: string[]): UsageLocati
           filePath,
           line,
           style: capture.name === "direct.name" ? "direct" : "new",
-          binding: isNestedLocal(capture.node, name) ? { kind: "local" } : resolveBinding(name, imports, locals),
+          binding: isNestedLocal(capture.node, name, imports) ? { kind: "local" } : resolveBinding(name, imports, locals),
         });
       } else if (capture.name === "newmember.name") {
         // new ns.Foo() / new a.b.Foo(): capture.node.parent is the member_expression.

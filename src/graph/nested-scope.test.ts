@@ -36,4 +36,10 @@ describe("nested scope shadowing", () => {
   it("a sibling function's local does not leak", () => {
     expect(bindingOf(`import { fakeNow } from "./helpers";\nfunction g() { const fakeNow = 1; return fakeNow; }\nfunction f() { fakeNow(); }\n`)).toEqual(["relative"]);
   });
+  it("a property read of a non-import object inside a function is local", () => {
+    expect(bindingOf(`function g(cfg: any) { const fakeNow = cfg.fakeNow; fakeNow(); }\n`)).toEqual(["local"]);
+  });
+  it("a property read of an imported namespace inside a function is not a shadowing local", () => {
+    expect(bindingOf(`import * as h from "./helpers";\nfunction g() { const fakeNow = h.fakeNow; fakeNow(); }\n`)).not.toEqual(["local"]);
+  });
 });
