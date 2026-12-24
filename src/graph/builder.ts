@@ -27,6 +27,16 @@ function kindFromCaptureName(captureName: string): SymbolKind | null {
   return null;
 }
 
+/** Name of the class whose body directly contains method declaration `node`. */
+function enclosingClassName(node: Parser.SyntaxNode): string | undefined {
+  const body = node.parent;
+  if (body?.type !== "class_body") return undefined;
+  const cls = body.parent;
+  const name = cls?.childForFieldName("name");
+  if (name) return name.text;
+  return cls?.parent?.type === "variable_declarator" ? cls.parent.childForFieldName("name")?.text : undefined;
+}
+
 export function extractSymbolsFromFile(filePath: string): CodeSymbol[] {
   const parser = new Parser();
   parser.setLanguage(language);
@@ -58,6 +68,7 @@ export function extractSymbolsFromFile(filePath: string): CodeSymbol[] {
       filePath,
       startLine: declNode.startPosition.row + 1,
       endLine: declNode.endPosition.row + 1,
+      ...(kind === "method" && enclosingClassName(declNode) ? { className: enclosingClassName(declNode) } : {}),
     });
   }
 

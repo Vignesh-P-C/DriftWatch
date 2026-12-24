@@ -6,6 +6,8 @@ export interface CodeSymbol {
   filePath: string;
   startLine: number;
   endLine: number;
+  /** For methods declared in a class body: the name of that class. */
+  className?: string;
 }
 
 export type SymbolGraph = Map<string, CodeSymbol[]>;
