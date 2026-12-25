@@ -2,7 +2,7 @@ import { existsSync, readFileSync, statSync } from "node:fs";
 import { join, posix, relative, sep } from "node:path";
 import { CodeSymbol, SymbolGraph } from "../graph/types.js";
 import { findUsagesInWorktree, UsageLocation } from "../graph/usage.js";
-import { ClassIndex, createClassIndex, indexFile, ReceiverType, relatedClasses } from "../graph/receiver.js";
+import { ClassIndex, createClassIndex, hasOpaqueAncestry, indexFile, ReceiverType, relatedClasses } from "../graph/receiver.js";
 
 /** Global built-ins: a receiver typed as one of these is never an instance of a repo class. */
 const LIB_GLOBALS = new Set(["Array", "String", "Number", "Boolean", "BigInt", "Symbol", "Date", "Math", "JSON", "Object", "Promise", "Map", "Set", "WeakMap", "WeakSet", "RegExp", "Error", "Intl", "Reflect", "Buffer", "console", "process", "undefined"]);
@@ -61,7 +61,10 @@ function findTargetFile(target: string, roots: string[]): string | undefined {
 
 function isBarrel(file: string): boolean {
   try {
-    return REEXPORT.test(readFileSync(file, "utf8"));
+    const text = readFileSync(file, "utf8");
+    // `import { X } from "./x"; export { X };` re-exports without `from`: a file that both imports
+    // relative modules and has an export list may be forwarding them.
+    return REEXPORT.test(text) || (/\bimport\b[^;]*\bfrom\s*["']\./.test(text) && /\bexport\s*\{/.test(text));
   } catch {
     return true; // unreadable: unknown, keep
   }
@@ -96,7 +99,9 @@ function specResolvesTo(
 type Verdict = "strong" | "weak" | "no";
 
 function typeVerdict(t: ReceiverType, cls: string, related: Set<string>, ctx: MethodContext, usageRel: string, changedRel: string, roots: string[]): Verdict {
-  if (t.binding.kind === "package") return "no";
+  // Imported from the changed file under a name no class declares (default import, `import { A as B }`):
+  // could be the changed class or a sibling class in the same file, so keep it.
+  if (t.name !== cls && !ctx.index.types.has(t.name) && t.binding.kind === "relative" && specResolvesTo(t.binding.spec, usageRel, changedRel, roots)) return "weak";
   if (related.has(t.name)) {
     if (t.name === cls) {
       if (t.binding.kind === "relative") return specResolvesTo(t.binding.spec, usageRel, changedRel, roots) ? "strong" : "no";
@@ -104,11 +109,12 @@ function typeVerdict(t: ReceiverType, cls: string, related: Set<string>, ctx: Me
     }
     return "strong";
   }
-  if (ctx.index.types.has(t.name) || LIB_GLOBALS.has(t.name)) return "no";
+  if (t.binding.kind === "package") return "no";
+  // Structural typing: any class may satisfy an interface, and a computed heritage hides ancestors.
+  if (ctx.index.interfaces.has(t.name) || hasOpaqueAncestry(t.name, ctx.index)) return "weak";
+  if (ctx.index.types.has(t.name) || (LIB_GLOBALS.has(t.name) && t.binding.kind !== "relative")) return "no";
   return "weak"; // alias, type parameter, undeclared global, ...: cannot tell
 }
-
-/** Receiver evidence for a method call: does the syntax of the receiver rule the changed class out? */
 function receiverVerdict(usage: UsageLocation, symbol: CodeSymbol, ctx: MethodContext, usageRel: string, changedRel: string, roots: string[]): Verdict {
   const cls = symbol.className;
   const recv = usage.recv;
@@ -118,7 +124,8 @@ function receiverVerdict(usage: UsageLocation, symbol: CodeSymbol, ctx: MethodCo
 
   if (recv.form === "this" || recv.form === "super") {
     if (!recv.enclosingClass) return "weak";
-    return related.has(recv.enclosingClass) ? "strong" : "no";
+    if (related.has(recv.enclosingClass)) return "strong";
+    return hasOpaqueAncestry(recv.enclosingClass, ctx.index) ? "weak" : "no";
   }
   if (recv.types) {
     const vs = recv.types.map((t) => typeVerdict(t, cls, related!, ctx, usageRel, changedRel, roots));

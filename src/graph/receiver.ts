@@ -33,10 +33,14 @@ export interface ClassIndex {
   classes: Set<string>;
   /** declared class + interface names */
   types: Set<string>;
+  /** interface names (structural typing: anything may satisfy them) */
+  interfaces: Set<string>;
+  /** classes whose heritage is computed (mixin calls etc.), so their ancestry is not fully known */
+  opaque: Set<string>;
 }
 
 export function createClassIndex(): ClassIndex {
-  return { supers: new Map(), subs: new Map(), classes: new Set(), types: new Set() };
+  return { supers: new Map(), subs: new Map(), classes: new Set(), types: new Set(), interfaces: new Set(), opaque: new Set() };
 }
 
 const language = TypeScript.typescript;
@@ -82,12 +86,24 @@ function declaredClassName(cls: Node): string | undefined {
 
 /** Records the classes / interfaces / methods of one parsed file. */
 export function indexTree(root: Node, index: ClassIndex): void {
+  // Top-level variables: `const M = Mixin(Base); class Foo extends M` hides Foo's real ancestry.
+  const variables = new Set<string>();
+  for (const child of root.namedChildren) {
+    const node = child.type === "export_statement" ? child.childForFieldName("declaration") : child;
+    if (node && (node.type === "lexical_declaration" || node.type === "variable_declaration")) {
+      for (const d of node.namedChildren) {
+        const n = d.type === "variable_declarator" ? d.childForFieldName("name") : null;
+        if (n?.type === "identifier") variables.add(n.text);
+      }
+    }
+  }
   for (const m of classQuery.matches(root)) {
     const cls = m.captures[0].node;
     const name = declaredClassName(cls);
     if (!name) continue;
     index.types.add(name);
     if (cls.type !== "interface_declaration") index.classes.add(name);
+    else index.interfaces.add(name);
     const supers: string[] = [];
     for (const c of cls.namedChildren) {
       if (c.type === "class_heritage") {
@@ -96,7 +112,10 @@ export function indexTree(root: Node, index: ClassIndex): void {
             if (h.type === "type_arguments") continue;
             const ln = lastName(h);
             if (ln && h.type !== "call_expression") supers.push(ln);
-            else allIdentifiers(h, supers); // mixin(Base), cond ? A : B: keep every name mentioned
+            else {
+              allIdentifiers(h, supers); // mixin(Base), cond ? A : B: keep every name mentioned
+              index.opaque.add(name);
+            }
           }
         }
       } else if (c.type === "extends_type_clause") {
@@ -106,6 +125,7 @@ export function indexTree(root: Node, index: ClassIndex): void {
         }
       }
     }
+    if (supers.some((s) => variables.has(s))) index.opaque.add(name);
     for (const s of supers) {
       addTo(index.supers, name, s);
       addTo(index.subs, s, name);
@@ -127,6 +147,13 @@ function closure(start: string, edges: Map<string, Set<string>>): Set<string> {
     for (const n of edges.get(stack.pop()!) ?? []) if (!seen.has(n)) { seen.add(n); stack.push(n); }
   }
   return seen;
+}
+
+/** True when `cls` or any of its ancestors has a computed heritage (e.g. `extends Mixin(Base)`). */
+export function hasOpaqueAncestry(cls: string, index: ClassIndex): boolean {
+  if (index.opaque.has(cls)) return true;
+  for (const a of closure(cls, index.supers)) if (index.opaque.has(a)) return true;
+  return false;
 }
 
 /** `cls` itself, everything it extends/implements, and everything that extends/implements it. */
@@ -233,7 +260,20 @@ function enclosingClassNode(node: Node): Node | null {
 
 interface Found { found: boolean; types?: ReceiverType[] }
 
-function scanDeclarations(block: Node, name: string, resolve: Resolver): Found {
+const declCache = new WeakMap<Resolver, Map<number, Map<string, Found>>>();
+
+/** Every name declared directly in `block`, first declaration wins. Cached per block so a file with many call sites stays linear. */
+function declarationsOf(block: Node, resolve: Resolver): Map<string, Found> {
+  const cacheable = typeof block.id === "number";
+  let perBlock: Map<number, Map<string, Found>> | undefined;
+  if (cacheable) {
+    perBlock = declCache.get(resolve);
+    if (!perBlock) declCache.set(resolve, (perBlock = new Map()));
+    const hit = perBlock.get(block.id);
+    if (hit) return hit;
+  }
+  const out = new Map<string, Found>();
+  const add = (n: string, f: Found) => { if (!out.has(n)) out.set(n, f); };
   for (const child of block.namedChildren) {
     const node = child.type === "export_statement" ? child.childForFieldName("declaration") : child;
     if (!node) continue;
@@ -243,24 +283,29 @@ function scanDeclarations(block: Node, name: string, resolve: Resolver): Found {
         const target = d.childForFieldName("name");
         if (!target) continue;
         if (target.type === "identifier") {
-          if (target.text !== name) continue;
+          if (out.has(target.text)) continue;
           const ann = typeNamesOf(d.childForFieldName("type"));
-          return { found: true, types: mkTypes(ann, "annotation", resolve) ?? typesOfValue(d.childForFieldName("value"), resolve) };
+          add(target.text, { found: true, types: mkTypes(ann, "annotation", resolve) ?? typesOfValue(d.childForFieldName("value"), resolve) });
+          continue;
         }
         const ids: string[] = [];
         patternIds(target, ids);
-        if (ids.includes(name)) return { found: true };
+        for (const id of ids) add(id, { found: true });
       }
     } else if (node.type === "class_declaration" || node.type === "abstract_class_declaration") {
-      if (node.childForFieldName("name")?.text === name) return { found: true, types: [{ name, binding: resolve(name), origin: "static" }] };
+      const n = node.childForFieldName("name")?.text;
+      if (n) add(n, { found: true, types: [{ name: n, binding: resolve(n), origin: "static" }] });
     } else if (node.type === "function_declaration" || node.type === "generator_function_declaration" || node.type === "enum_declaration" || node.type === "internal_module") {
-      if (node.childForFieldName("name")?.text === name) return { found: true };
+      const n = node.childForFieldName("name")?.text;
+      if (n) add(n, { found: true });
     }
   }
-  return { found: false };
+  if (cacheable && perBlock) perBlock.set(block.id, out);
+  return out;
 }
-
-/** Finds the declaration of local identifier `name` visible at `node` (params, block/loop/catch bindings). */
+function scanDeclarations(block: Node, name: string, resolve: Resolver): Found {
+  return declarationsOf(block, resolve).get(name) ?? { found: false };
+}
 function findLocal(node: Node, name: string, resolve: Resolver): Found {
   for (let cur = node.parent; cur; cur = cur.parent) {
     if (FUNCTION_SCOPES.has(cur.type)) {

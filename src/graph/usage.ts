@@ -448,6 +448,7 @@ export function findUsagesInFile(filePath: string, names: string[], classIndex?:
   }
   const query = buildUsageQuery([...names, ...aliasToImported.keys()]);
   const usages: UsageLocation[] = [];
+  const fileResolver = (n: string) => resolveBinding(n, imports, locals); // one per file so receiver analysis can cache per block
 
   for (const match of query.matches(tree.rootNode)) {
     for (const capture of match.captures) {
@@ -490,7 +491,7 @@ export function findUsagesInFile(filePath: string, names: string[], classIndex?:
           style: "member",
           receiver,
           binding: receiver ? resolveBinding(receiver, imports, locals) : { kind: "unknown" },
-          recv: analyzeReceiver(object ?? null, (n) => resolveBinding(n, imports, locals)),
+          recv: analyzeReceiver(object ?? null, fileResolver),
         });
       }
     }

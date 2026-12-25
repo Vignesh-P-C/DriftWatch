@@ -72,3 +72,41 @@ describe("method receiver evidence", () => {
     expect(keptLines(code)).toEqual([4]);
   });
 });
+
+describe("recall guards found in review", () => {
+  const kept = (code: string) => keptLines(code);
+  it("an interface-typed receiver is kept (any class may satisfy it structurally)", () => {
+    expect(kept([`import { Repo } from "./repo";`, `interface Runner { run(): void }`, `function f(x: Runner) {`, `  x.run();`, `}`].join("\n"))).toEqual([4]);
+    expect(kept([`interface Store { run(): void }`, `class H { constructor(private r: Store) {} m() {`, `  this.r.run();`, `} }`].join("\n"))).toEqual([3]);
+  });
+  it("a class with a computed heritage (mixin) keeps this/new calls", () => {
+    const code = [`import { Mix } from "./repo";`, `class Base {}`, `export class Foo extends Mix(Base) { m() {`, `  this.run();`, `} }`, `new Foo().run();`].join("\n");
+    expect(kept(code)).toEqual([4, 6]);
+  });
+  it("a class extending a variable that holds a mixin result keeps this calls", () => {
+    const code = [`import { Mix } from "./repo";`, `class Base {}`, `const M = Mix(Base);`, `class Foo extends M { m() {`, `  this.run();`, `} }`].join("\n");
+    expect(kept(code)).toEqual([5]);
+  });
+  it("a receiver typed as the package base class of the changed class is kept", () => {
+    writeFileSync(join(a, "pkg.ts"), "");
+    writeFileSync(join(a, "repo.ts"), `import { Base } from "some-pkg";\nexport class Repo extends Base { run() {} }\n`);
+    writeFileSync(join(b, "repo.ts"), `import { Base } from "some-pkg";\nexport class Repo extends Base { run() {} }\n`);
+    writeFileSync(join(b, "use.ts"), `import { Base } from "some-pkg";\nfunction f(x: Base) {\n  x.run();\n}\n`);
+    const graph: SymbolGraph = new Map();
+    for (const s of extractSymbolsFromFile(join(a, "repo.ts"))) if (s.name === "run") addSymbol(graph, s);
+    expect(detectConflicts(graph, new Map(), a, b).filter((c) => c.usageLocation.filePath.endsWith("use.ts"))).toHaveLength(1);
+  });
+  it("an import aliased to a name no class declares is kept", () => {
+    expect(kept([`import { Repo as Svc } from "./repo";`, `function f(x: Svc) {`, `  x.run();`, `}`].join("\n"))).toEqual([3]);
+  });
+  it("an imported value that happens to be called process is not treated as the global", () => {
+    expect(kept([`import { process } from "./repo";`, `process.run();`].join("\n"))).toEqual([2]);
+  });
+  it("a file with thousands of member calls is analysed in linear time", () => {
+    const lines = [`import { Repo } from "./repo";`, `const x = new Repo();`];
+    for (let i = 0; i < 4000; i++) lines.push(`x.run();`);
+    const t = Date.now();
+    expect(kept(lines.join("\n"))).toHaveLength(4000);
+    expect(Date.now() - t).toBeLessThan(5000);
+  });
+});
