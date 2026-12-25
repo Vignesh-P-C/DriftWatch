@@ -33,7 +33,7 @@ describe("recall repros (each should be 1)", () => {
     w(o, "src/a.ts", `export async function t(){ const m = await import("./foo.js"); m.foo(); }\n`);
     expect(run(g("src/foo.ts"))).toHaveLength(1);
   });
-  it.fails("KNOWN-LIMITATION 4 barrel via import+export {foo}", () => {
+  it("4 barrel via import+export {foo}", () => {
     w(c, "src/lib/foo.ts", CH);
     w(o, "src/lib/index.ts", `import { foo } from "./foo";\nexport { foo };\n`);
     w(o, "src/a.ts", `import { foo } from "./lib";\nfoo();\n`);

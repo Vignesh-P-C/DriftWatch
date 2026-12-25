@@ -5,6 +5,7 @@ import { builtinModules } from "node:module";
 import { dirname, join, resolve } from "node:path";
 import { parseSource } from "./parse.js";
 import { walkDirectory } from "./walker.js";
+import { analyzeReceiver, ClassIndex, indexTree, ReceiverInfo } from "./receiver.js";
 
 const language = TypeScript.typescript;
 
@@ -35,6 +36,8 @@ export interface UsageLocation {
   receiver?: string;
   /** Binding of `name` (direct/new calls) or of `receiver` (member calls). */
   binding?: Binding;
+  /** For member calls: what the syntax of the receiver says about its class (this, new Cls(), `: Cls`, ...). */
+  recv?: ReceiverInfo;
 }
 
 function escapeForRegex(name: string): string {
@@ -426,7 +429,7 @@ function collectImportAliases(root: Parser.SyntaxNode): Map<string, string> {
   return aliases;
 }
 
-export function findUsagesInFile(filePath: string, names: string[]): UsageLocation[] {
+export function findUsagesInFile(filePath: string, names: string[], classIndex?: ClassIndex): UsageLocation[] {
   if (names.length === 0) return [];
 
   const parser = new Parser();
@@ -436,6 +439,7 @@ export function findUsagesInFile(filePath: string, names: string[]): UsageLocati
 
   const imports = collectImports(tree.rootNode, filePath);
   const locals = collectLocalDeclarations(tree.rootNode);
+  if (classIndex) indexTree(tree.rootNode, classIndex);
 
   // `import { add as plus }`: calls to `plus` are usages of `add`.
   const aliasToImported = new Map<string, string>();
@@ -444,6 +448,7 @@ export function findUsagesInFile(filePath: string, names: string[]): UsageLocati
   }
   const query = buildUsageQuery([...names, ...aliasToImported.keys()]);
   const usages: UsageLocation[] = [];
+  const fileResolver = (n: string) => resolveBinding(n, imports, locals); // one per file so receiver analysis can cache per block
 
   for (const match of query.matches(tree.rootNode)) {
     for (const capture of match.captures) {
@@ -486,6 +491,7 @@ export function findUsagesInFile(filePath: string, names: string[]): UsageLocati
           style: "member",
           receiver,
           binding: receiver ? resolveBinding(receiver, imports, locals) : { kind: "unknown" },
+          recv: analyzeReceiver(object ?? null, fileResolver),
         });
       }
     }
@@ -494,13 +500,13 @@ export function findUsagesInFile(filePath: string, names: string[]): UsageLocati
   return usages;
 }
 
-export function findUsagesInWorktree(worktreePath: string, names: string[]): UsageLocation[] {
+export function findUsagesInWorktree(worktreePath: string, names: string[], classIndex?: ClassIndex): UsageLocation[] {
   if (names.length === 0) return [];
 
   const usages: UsageLocation[] = [];
   walkDirectory(worktreePath, (filePath) => {
     try {
-      usages.push(...findUsagesInFile(filePath, names));
+      usages.push(...findUsagesInFile(filePath, names, classIndex));
     } catch (err) {
       // One unreadable or unparsable file must not abort the whole check.
       console.warn(`[driftwatch] skipped ${filePath}: ${(err as Error).message}`);
