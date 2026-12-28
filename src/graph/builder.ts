@@ -1,14 +1,10 @@
 import Parser from "tree-sitter";
-import TypeScript from "tree-sitter-typescript";
 import { readFileSync } from "node:fs";
 import { CodeSymbol, SymbolGraph, SymbolKind, addSymbol } from "./types.js";
 import { parseSource } from "./parse.js";
+import { languageFor, parserFor, queryFor } from "./language.js";
 
-const language = TypeScript.typescript;
-
-const declarationQuery = new Parser.Query(
-  language,
-  `
+const DECLARATION_QUERY = `
   (function_declaration
     name: (identifier) @function.name) @function.declaration
 
@@ -17,8 +13,7 @@ const declarationQuery = new Parser.Query(
 
   (class_declaration
     name: (type_identifier) @class.name) @class.declaration
-  `
-);
+  `;
 
 function kindFromCaptureName(captureName: string): SymbolKind | null {
   if (captureName === "function.name") return "function";
@@ -38,12 +33,11 @@ function enclosingClassName(node: Parser.SyntaxNode): string | undefined {
 }
 
 export function extractSymbolsFromFile(filePath: string): CodeSymbol[] {
-  const parser = new Parser();
-  parser.setLanguage(language);
+  const parser = parserFor(filePath);
 
   const source = readFileSync(filePath, "utf8");
   const tree = parseSource(parser, source);
-  const matches = declarationQuery.matches(tree.rootNode);
+  const matches = queryFor(languageFor(filePath), DECLARATION_QUERY).matches(tree.rootNode);
   const symbols: CodeSymbol[] = [];
 
   for (const match of matches) {

@@ -1,7 +1,7 @@
 import Parser from "tree-sitter";
-import TypeScript from "tree-sitter-typescript";
 import { readFileSync } from "node:fs";
 import type { Binding } from "./usage.js";
+import { languageFor, parserFor, queryFor } from "./language.js";
 import { parseSource } from "./parse.js";
 
 type Node = Parser.SyntaxNode;
@@ -43,11 +43,7 @@ export function createClassIndex(): ClassIndex {
   return { supers: new Map(), subs: new Map(), classes: new Set(), types: new Set(), interfaces: new Set(), opaque: new Set() };
 }
 
-const language = TypeScript.typescript;
-const classQuery = new Parser.Query(
-  language,
-  `[(class_declaration) (abstract_class_declaration) (class) (interface_declaration)] @c`
-);
+const CLASS_QUERY = `[(class_declaration) (abstract_class_declaration) (class) (interface_declaration)] @c`;
 
 function addTo(map: Map<string, Set<string>>, k: string, v: string): void {
   let s = map.get(k);
@@ -85,7 +81,7 @@ function declaredClassName(cls: Node): string | undefined {
 }
 
 /** Records the classes / interfaces / methods of one parsed file. */
-export function indexTree(root: Node, index: ClassIndex): void {
+export function indexTree(root: Node, index: ClassIndex, language: unknown): void {
   // Top-level variables: `const M = Mixin(Base); class Foo extends M` hides Foo's real ancestry.
   const variables = new Set<string>();
   for (const child of root.namedChildren) {
@@ -97,7 +93,7 @@ export function indexTree(root: Node, index: ClassIndex): void {
       }
     }
   }
-  for (const m of classQuery.matches(root)) {
+  for (const m of queryFor(language, CLASS_QUERY).matches(root)) {
     const cls = m.captures[0].node;
     const name = declaredClassName(cls);
     if (!name) continue;
@@ -135,9 +131,7 @@ export function indexTree(root: Node, index: ClassIndex): void {
 
 /** Adds a file (e.g. a changed file in the other worktree) to the index. */
 export function indexFile(filePath: string, index: ClassIndex): void {
-  const parser = new Parser();
-  parser.setLanguage(language);
-  indexTree(parseSource(parser, readFileSync(filePath, "utf8")).rootNode, index);
+  indexTree(parseSource(parserFor(filePath), readFileSync(filePath, "utf8")).rootNode, index, languageFor(filePath));
 }
 
 function closure(start: string, edges: Map<string, Set<string>>): Set<string> {
