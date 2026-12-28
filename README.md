@@ -24,6 +24,36 @@ Existing multi-agent orchestration tools solve this via **isolation** (worktrees
 
 ---
 
+## Demo
+
+The whole idea in one minute. Two agents work in parallel worktrees of a small shop codebase:
+
+- **Agent A** changes `applyDiscount(price, discount)` so that `discount` is a fraction (`0.2` = 20%) instead of a percentage (`20` = 20%). The signature is unchanged.
+- **Agent B** adds `totalWithMemberDiscount`, which calls `applyDiscount(subtotal, 20)`, still assuming a percentage.
+
+Git merges the two branches without a conflict and `tsc` reports no errors, but after the merge a 20% discount becomes `price - price * 20`: a negative price. DriftWatch flags it before the merge:
+
+```
+$ bash demo/run-demo.sh
+
+== 4. What git and the compiler say about merging them
+git merge: clean, no textual conflict
+tsc: no errors
+totalWithMemberDiscount([100]) would now be 100 - 100 * 20 = -1900  (a negative price)
+
+== 5. What DriftWatch says, before the merge
+Changed declarations in A: applyDiscount
+Changed declarations in B: totalWithMemberDiscount
+
+Found 1 conflict candidate(s):
+
+- "applyDiscount" changed in worktree A (pricing/src/pricing.ts:2-4), used in worktree B at checkout/src/checkout.ts:5
+```
+
+With a Gemini key or a local Ollama model configured, each candidate is followed by a plain-language explanation of why the change is risky. The script builds everything in a temporary directory and cleans up after itself; run it with `bash demo/run-demo.sh` after `npm install`. A test (`src/demo.test.ts`) runs it on every CI build, so the demo cannot silently rot.
+
+---
+
 ## How It Works
 
 ```
