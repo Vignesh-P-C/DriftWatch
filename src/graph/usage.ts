@@ -1,13 +1,12 @@
 import Parser from "tree-sitter";
-import TypeScript from "tree-sitter-typescript";
 import { existsSync, readFileSync } from "node:fs";
 import { builtinModules } from "node:module";
 import { dirname, join, resolve } from "node:path";
 import { parseSource } from "./parse.js";
+import { languageFor, parserFor, queryFor } from "./language.js";
 import { walkDirectory } from "./walker.js";
 import { analyzeReceiver, ClassIndex, indexTree, ReceiverInfo } from "./receiver.js";
 
-const language = TypeScript.typescript;
 
 /**
  * How a name is bound in the file that uses it. Lets the overlap detector tell
@@ -44,10 +43,10 @@ function escapeForRegex(name: string): string {
   return name.replace(/[.*+?^${}()|[\]\\]/g, "\\$&");
 }
 
-function buildUsageQuery(names: string[]): Parser.Query {
+function buildUsageQuery(names: string[], language: unknown): Parser.Query {
   const pattern = `^(${names.map(escapeForRegex).join("|")})$`;
 
-  return new Parser.Query(
+  return queryFor(
     language,
     `
     (call_expression
@@ -432,21 +431,20 @@ function collectImportAliases(root: Parser.SyntaxNode): Map<string, string> {
 export function findUsagesInFile(filePath: string, names: string[], classIndex?: ClassIndex): UsageLocation[] {
   if (names.length === 0) return [];
 
-  const parser = new Parser();
-  parser.setLanguage(language);
+  const parser = parserFor(filePath);
   const source = readFileSync(filePath, "utf8");
   const tree = parseSource(parser, source);
 
   const imports = collectImports(tree.rootNode, filePath);
   const locals = collectLocalDeclarations(tree.rootNode);
-  if (classIndex) indexTree(tree.rootNode, classIndex);
+  if (classIndex) indexTree(tree.rootNode, classIndex, languageFor(filePath));
 
   // `import { add as plus }`: calls to `plus` are usages of `add`.
   const aliasToImported = new Map<string, string>();
   for (const [local, imported] of collectImportAliases(tree.rootNode)) {
     if (names.includes(imported)) aliasToImported.set(local, imported);
   }
-  const query = buildUsageQuery([...names, ...aliasToImported.keys()]);
+  const query = buildUsageQuery([...names, ...aliasToImported.keys()], languageFor(filePath));
   const usages: UsageLocation[] = [];
   const fileResolver = (n: string) => resolveBinding(n, imports, locals); // one per file so receiver analysis can cache per block
 
