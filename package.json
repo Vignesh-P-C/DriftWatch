@@ -8,7 +8,14 @@
     "dev": "tsx src/cli/index.ts",
     "build": "tsc"
   },
-  "keywords": ["git", "worktree", "semantic-conflict", "tree-sitter", "ai-agents", "static-analysis"],
+  "keywords": [
+    "git",
+    "worktree",
+    "semantic-conflict",
+    "tree-sitter",
+    "ai-agents",
+    "static-analysis"
+  ],
   "author": "Vignesh",
   "license": "MIT",
   "type": "commonjs",
@@ -23,6 +30,7 @@
     "chokidar": "^5.0.0",
     "dotenv": "^17.4.2",
     "tree-sitter": "^0.21.1",
+    "tree-sitter-python": "^0.21.0",
     "tree-sitter-typescript": "^0.23.2"
   },
   "bin": {
