@@ -1,0 +1,116 @@
+import { readFileSync } from "node:fs";
+import { join, relative, sep } from "node:path";
+import type { CodeSymbol } from "../graph/types.js";
+import type { UsageLocation } from "../graph/usage.js";
+import { PyClassIndex, pyHasOpaqueAncestry, pyRelatedClasses } from "./classes.js";
+
+export interface PyMethodContext {
+  index: PyClassIndex;
+  /** class name -> classes related to it; built lazily */
+  related: Map<string, Set<string>>;
+}
+
+export function createPyMethodContext(index: PyClassIndex): PyMethodContext {
+  return { index, related: new Map() };
+}
+
+function toRelativePosix(root: string, filePath: string): string {
+  return relative(root, filePath).split(sep).join("/");
+}
+
+/** strong: tied to the changed class; weak: no evidence either way (kept); no: ruled out. */
+type Verdict = "strong" | "weak" | "no";
+
+function typeVerdict(name: string, related: Set<string>, index: PyClassIndex): Verdict {
+  if (related.has(name)) return "strong";
+  // structural / virtual subclassing: anything may satisfy these, and computed bases hide ancestors
+  if (index.protocols.has(name) || index.abcs.has(name) || pyHasOpaqueAncestry(name, index)) return "weak";
+  if (index.classes.has(name)) return "no";
+  return "weak"; // library class, alias, undeclared name: cannot tell
+}
+
+function methodVerdict(usage: UsageLocation, cls: string, ctx: PyMethodContext): Verdict {
+  const py = usage.py;
+  if (!py) return "weak";
+  let related = ctx.related.get(cls);
+  if (!related) ctx.related.set(cls, (related = pyRelatedClasses(cls, ctx.index)));
+  switch (py.form) {
+    case "self": case "cls": case "super": {
+      const encl = py.enclosingClass;
+      if (!encl) return "weak";
+      if (related.has(encl)) return "strong";
+      return pyHasOpaqueAncestry(encl, ctx.index) ? "weak" : "no";
+    }
+    case "instance": case "annotated": {
+      const names = py.typeNames?.length ? py.typeNames : py.className ? [py.className] : [];
+      if (names.length === 0) return "weak";
+      const vs = names.map((n) => typeVerdict(n, related!, ctx.index));
+      if (vs.includes("strong")) return "strong";
+      return vs.includes("weak") ? "weak" : "no";
+    }
+    default:
+      return "weak";
+  }
+}
+
+const REEXPORT = /^\s*(from\s+\S+\s+import\b|import\s+\S|__all__\b)/m;
+
+/** Could package file `rel` (an `__init__.py`) forward names from other modules? Unreadable counts as yes. */
+function mayReexport(rel: string, roots: string[]): boolean {
+  if (!/(^|\/)__init__\.py$/.test(rel)) return false;
+  for (const r of roots) {
+    try {
+      return REEXPORT.test(readFileSync(join(r, rel), "utf8"));
+    } catch {
+      // try the next root
+    }
+  }
+  return true;
+}
+
+function moduleHasChanged(files: string[], changedRel: string, roots: string[]): boolean {
+  return files.some((f) => f === changedRel || mayReexport(f, roots));
+}
+
+/**
+ * Decides whether a Python call site is plausibly a use of the symbol that changed rather than an unrelated
+ * symbol that shares its name. Drops only on positive evidence; anything unresolved is kept.
+ */
+export function isPythonUsageOfSymbol(
+  usage: UsageLocation,
+  symbol: CodeSymbol,
+  changedRoot: string,
+  otherRoot: string,
+  ctx?: PyMethodContext
+): boolean {
+  if (!usage.style) return true;
+  const binding = usage.binding ?? { kind: "unknown" as const };
+  const usageRel = toRelativePosix(otherRoot, usage.filePath);
+  const changedRel = toRelativePosix(changedRoot, symbol.filePath);
+  const roots = [otherRoot, changedRoot];
+
+  if (symbol.kind === "method") {
+    if (usage.style !== "member" || binding.kind === "package") return false;
+    if (!ctx || !symbol.className) return true;
+    return methodVerdict(usage, symbol.className, ctx) !== "no";
+  }
+
+  if (usage.style === "member") {
+    switch (binding.kind) {
+      case "module": return moduleHasChanged(binding.files, changedRel, roots);
+      case "package": return false;
+      case "local": return usage.py?.form === "chain";
+      default: {
+        const f = usage.py?.form;
+        return !(f === "self" || f === "cls" || f === "super" || f === "instance" || f === "annotated");
+      }
+    }
+  }
+
+  switch (binding.kind) {
+    case "module": return moduleHasChanged(binding.files, changedRel, roots);
+    case "package": return false;
+    case "local": return usageRel === changedRel;
+    default: return true;
+  }
+}

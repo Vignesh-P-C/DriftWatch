@@ -3,6 +3,8 @@ import { readFileSync } from "node:fs";
 import { CodeSymbol, SymbolGraph, SymbolKind, addSymbol } from "./types.js";
 import { parseSource } from "./parse.js";
 import { languageFor, parserFor, queryFor } from "./language.js";
+import { isPythonFile } from "../python/language.js";
+import { extractPythonSymbols } from "../python/symbols.js";
 
 const DECLARATION_QUERY = `
   (function_declaration
@@ -33,6 +35,7 @@ function enclosingClassName(node: Parser.SyntaxNode): string | undefined {
 }
 
 export function extractSymbolsFromFile(filePath: string): CodeSymbol[] {
+  if (isPythonFile(filePath)) return extractPythonSymbols(filePath);
   const parser = parserFor(filePath);
 
   const source = readFileSync(filePath, "utf8");

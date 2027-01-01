@@ -2,6 +2,8 @@ import { existsSync, readFileSync, statSync } from "node:fs";
 import { join, posix, relative, sep } from "node:path";
 import { CodeSymbol, SymbolGraph } from "../graph/types.js";
 import { findUsagesInWorktree, UsageLocation } from "../graph/usage.js";
+import { createPyClassIndex, indexPythonFile } from "../python/classes.js";
+import { createPyMethodContext, isPythonUsageOfSymbol, PyMethodContext } from "../python/match.js";
 import { ClassIndex, createClassIndex, hasOpaqueAncestry, indexFile, ReceiverType, relatedClasses } from "../graph/receiver.js";
 
 /** Global built-ins: a receiver typed as one of these is never an instance of a repo class. */
@@ -196,12 +198,19 @@ function detectOneDirection(
   if (changedNames.length === 0) return [];
 
   const needsIndex = [...changedGraph.values()].some((syms) => syms.some((s) => s.kind === "method" && s.className));
+  const needsPyIndex = [...changedGraph.values()].some((syms) => syms.some((s) => s.kind === "method" && s.className && s.filePath.endsWith(".py")));
   const index = createClassIndex();
-  const usages = findUsagesInWorktree(otherWorktreePath, changedNames, needsIndex ? index : undefined);
+  const pyIndex = createPyClassIndex();
+  const usages = findUsagesInWorktree(otherWorktreePath, changedNames, needsIndex ? index : undefined, needsPyIndex ? pyIndex : undefined);
   const ctx: MethodContext | undefined = needsIndex ? { index, related: new Map() } : undefined;
+  const pyCtx: PyMethodContext | undefined = needsPyIndex ? createPyMethodContext(pyIndex) : undefined;
   if (ctx) {
     const done = new Set<string>();
-    for (const syms of changedGraph.values()) for (const s of syms) if (s.kind === "method" && !done.has(s.filePath)) { done.add(s.filePath); try { indexFile(s.filePath, index); } catch { /* unreadable: no extra edges */ } }
+    for (const syms of changedGraph.values()) for (const s of syms) if (s.kind === "method" && !done.has(s.filePath) && !s.filePath.endsWith(".py")) { done.add(s.filePath); try { indexFile(s.filePath, index); } catch { /* unreadable: no extra edges */ } }
+  }
+  if (pyCtx) {
+    const done = new Set<string>();
+    for (const syms of changedGraph.values()) for (const s of syms) if (s.kind === "method" && s.filePath.endsWith(".py") && !done.has(s.filePath)) { done.add(s.filePath); try { indexPythonFile(s.filePath, pyIndex); } catch { /* unreadable: no extra edges */ } }
   }
   const candidates: ConflictCandidate[] = [];
   // One candidate per (usage location, changed symbol file + name). A usage that
@@ -213,7 +222,13 @@ function detectOneDirection(
     if (!changedSymbols) continue;
 
     for (const changedSymbol of changedSymbols) {
-      if (!isUsageOfSymbol(usage, changedSymbol, changedWorktreePath, otherWorktreePath, ctx)) continue;
+      // A .py usage only ever matches .py symbols and vice versa.
+      const usageIsPy = usage.filePath.endsWith(".py");
+      if (usageIsPy !== changedSymbol.filePath.endsWith(".py")) continue;
+      const matches = usageIsPy
+        ? isPythonUsageOfSymbol(usage, changedSymbol, changedWorktreePath, otherWorktreePath, pyCtx)
+        : isUsageOfSymbol(usage, changedSymbol, changedWorktreePath, otherWorktreePath, ctx);
+      if (!matches) continue;
 
       const key = [usage.filePath, usage.line, usage.style ?? "", usage.name, changedSymbol.filePath, changedSymbol.kind, changedSymbol.kind === "method" ? changedSymbol.startLine : 0].join("\0");
       if (seen.has(key)) continue;

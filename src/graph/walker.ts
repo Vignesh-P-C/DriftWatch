@@ -3,8 +3,11 @@ import { join, extname } from "node:path";
 import { parseFileIntoGraph } from "./builder.js";
 import { SymbolGraph } from "./types.js";
 
-const SKIP_DIRS = new Set(["node_modules", "dist", ".git", "build"]);
-const PARSEABLE_EXTENSIONS = new Set([".ts", ".tsx"]);
+const SKIP_DIRS = new Set([
+  "node_modules", "dist", ".git", "build",
+  "__pycache__", ".venv", "venv", "env", ".tox", ".mypy_cache", ".pytest_cache", "site-packages", ".eggs",
+]);
+const PARSEABLE_EXTENSIONS = new Set([".ts", ".tsx", ".py"]);
 
 export function walkDirectory(dirPath: string, onFile: (filePath: string) => void): void {
   const entries = readdirSync(dirPath);

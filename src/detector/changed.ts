@@ -4,7 +4,7 @@ import { SymbolGraph, addSymbol } from "../graph/types.js";
 import { getRawDiff, getWorkingTreeDiff } from "./git.js";
 import { parseDiffHunks, rangesOverlap } from "./diff.js";
 
-const PARSEABLE_EXTENSIONS = new Set([".ts", ".tsx"]);
+const PARSEABLE_EXTENSIONS = new Set([".ts", ".tsx", ".py"]);
 
 function getExtension(filePath: string): string {
   const idx = filePath.lastIndexOf(".");

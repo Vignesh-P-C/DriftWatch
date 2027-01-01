@@ -6,6 +6,8 @@ import { parseSource } from "./parse.js";
 import { languageFor, parserFor, queryFor } from "./language.js";
 import { walkDirectory } from "./walker.js";
 import { analyzeReceiver, ClassIndex, indexTree, ReceiverInfo } from "./receiver.js";
+import { findPythonUsagesInFile } from "../python/usages.js";
+import type { PyClassIndex } from "../python/classes.js";
 
 
 /**
@@ -21,7 +23,16 @@ export type Binding =
   | { kind: "relative"; spec: string }
   | { kind: "package" }
   | { kind: "local" }
+  | { kind: "module"; files: string[] }
   | { kind: "unknown" };
+
+/** What the syntax of a Python member-call receiver says about its class. */
+export interface PyReceiverInfo {
+  form: "self" | "cls" | "super" | "instance" | "annotated" | "chain" | "other";
+  className?: string;
+  enclosingClass?: string;
+  typeNames?: string[];
+}
 
 /** direct: add(); new: new Foo(); member: obj.add() */
 export type CallStyle = "direct" | "new" | "member";
@@ -37,6 +48,8 @@ export interface UsageLocation {
   binding?: Binding;
   /** For member calls: what the syntax of the receiver says about its class (this, new Cls(), `: Cls`, ...). */
   recv?: ReceiverInfo;
+  /** Python only: receiver evidence for member calls (see docs/python-support.md). */
+  py?: PyReceiverInfo;
 }
 
 function escapeForRegex(name: string): string {
@@ -498,13 +511,19 @@ export function findUsagesInFile(filePath: string, names: string[], classIndex?:
   return usages;
 }
 
-export function findUsagesInWorktree(worktreePath: string, names: string[], classIndex?: ClassIndex): UsageLocation[] {
+export function findUsagesInWorktree(
+  worktreePath: string,
+  names: string[],
+  classIndex?: ClassIndex,
+  pyClassIndex?: PyClassIndex
+): UsageLocation[] {
   if (names.length === 0) return [];
 
   const usages: UsageLocation[] = [];
   walkDirectory(worktreePath, (filePath) => {
     try {
-      usages.push(...findUsagesInFile(filePath, names, classIndex));
+      if (filePath.endsWith(".py")) usages.push(...findPythonUsagesInFile(filePath, names, worktreePath, pyClassIndex));
+      else usages.push(...findUsagesInFile(filePath, names, classIndex));
     } catch (err) {
       // One unreadable or unparsable file must not abort the whole check.
       console.warn(`[driftwatch] skipped ${filePath}: ${(err as Error).message}`);
