@@ -227,7 +227,7 @@ npm test
 
 | Layer | Technology |
 |-------|------------|
-| Language | TypeScript / Node.js |
+| Language | TypeScript / Node.js (analyses TypeScript, JavaScript and Python repositories) |
 | Static analysis | tree-sitter |
 | File watching | chokidar |
 | Git operations | Shell out to the `git` CLI directly |
@@ -251,6 +251,12 @@ npm run dev -- watch <worktree-a-path> <worktree-b-path>
 ```
 
 To try it against a real conflict scenario: set up a second worktree (`git worktree add ../other-worktree <branch>`), change a function's signature in one, call it the old way in the other, and run `check` (committed history) or `watch` (leave the edit uncommitted and watch it get caught live).
+
+### Python support and its limits
+
+`.py` files are analysed alongside TypeScript and JavaScript (mixed repositories work; a Python usage only matches Python symbols). The design contract is in `docs/python-support.md`. Matching follows the same rule as TypeScript: drop a candidate only on positive evidence, keep it when unsure. It resolves relative and absolute imports (including `__init__.py` re-exports, `as` aliases, plain-module re-exports and bound-method aliases), treats stdlib and declared third-party packages as provably not repo code, understands shadowing (parameters, assignments, `nonlocal`, comprehensions, walrus), and uses receivers for methods (`self`, `cls`, `super()`, `Cls()`, annotations, class hierarchies with unresolved bases kept).
+
+Measured against the `jedi` type resolver on three real repositories (click, requests, rich; 5 seeds x up to 150 symbols, symbols with at least one true call site): class precision 99-100%, function precision 89-98%, call recall 96-100% per repository (most remaining misses are calls through renamed local aliases such as `hash_utf8 = md5_utf8`). Method precision is low for the same reason as in TypeScript: the receiver of `x.update()` often has no visible type (measured 38-63%). Not handled: dynamic code (`getattr`, `exec`), `__all__` filtering, runtime monkey-patching and Protocol/duck typing beyond keeping the candidate.
 
 ---
 
@@ -281,7 +287,7 @@ Stated plainly rather than hidden, since these are real findings from actually t
 | Live Claude Code end-to-end hook verification | 📋 Planned (requires a paid Claude plan or API credits) |
 | Scope-aware symbol matching (reduce name-collision false positives) | 📋 Planned |
 | Additional BYOK providers (Claude, OpenAI) | 📋 Planned |
-| Multi-language support beyond TS/JS | 📋 Planned |
+| Python support (`.py`: symbols, imports, scope-aware matching, class-aware method matching) | ✅ Complete |
 | VS Code extension | 📋 Planned |
 | GitHub Action | 📋 Planned |
 | Realism testing against a real open-source repo's PR history | 📋 Planned |
