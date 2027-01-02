@@ -1321,13 +1321,13 @@ add("collisions", "third-party-from-import", "drop", cl("BaseModel", "base.py"),
         pass
     BaseModel()  # USE
   `) }, "pydantic is declared; BaseModel is not the repo class.");
-add("collisions", "builtin-name-unknown", "keep", fn("len", "util.py"), { "util.py": t(`
+add("collisions", "builtin-name-dropped", "drop", fn("len", "util.py"), { "util.py": t(`
     def len(x):
         return 0
   `),
   "app.py": t(`
     n = len([1])  # USE
-  `) }, "contract: builtins and everything else mean unknown -> keep (a precision loss, not a recall loss).");
+  `) }, "a builtin name with no import, definition or star import in the file can only be the builtin.");
 
 // ================= conditional definitions =================
 add("conditional", "use-file-version-branches", "drop", fn("helper", "pkg/util.py"), { ...PKG,

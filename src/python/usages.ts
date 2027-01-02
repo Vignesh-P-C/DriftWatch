@@ -148,6 +148,14 @@ function isDynamicImport(n: PyNode | null): boolean {
   return !!f && /^(importlib\.)?(import_module|__import__)$/.test(f.text);
 }
 
+/** Names every module sees without importing them (`dir(builtins)` of CPython 3.13), minus dunder values. */
+const PY_BUILTINS = new Set((
+  "abs aiter all anext any ascii bin bool breakpoint bytearray bytes callable chr classmethod compile complex copyright credits " +
+  "delattr dict dir divmod enumerate eval exec exit filter float format frozenset getattr globals hasattr hash help hex id input int " +
+  "isinstance issubclass iter len license list locals map max memoryview min next object oct open ord pow print property quit range " +
+  "repr reversed round set setattr slice sorted staticmethod str sum super tuple type vars zip __import__ __build_class__"
+).split(" "));
+
 const STACK_STOP = new Set(["function_definition", "class_definition", "lambda"]);
 
 // ------------------------------------------------------------------ type evidence
@@ -539,7 +547,7 @@ class Analyzer {
 
   private resolveDirectUncached(node: PyNode, name: string): DirectResolution[] {
     const res = this.lookup(node, name);
-    if (!res) return [{ reported: name, binding: { kind: "unknown" } }];
+    if (!res) return [{ reported: name, binding: PY_BUILTINS.has(name) && !this.hasStarImport() ? { kind: "package" } : { kind: "unknown" } }];
     const { info, entries } = res;
     const imports = entries.filter((e) => e.kind === "import" && e.imp && !e.imp.star);
     if (imports.length === entries.length) {
@@ -910,6 +918,25 @@ class Analyzer {
     return { receiver, binding: unknown, py: this.info("other") };
   }
 
+  private starImport?: boolean;
+  private hasStarImport(): boolean {
+    return (this.starImport ??= pyQuery(`(wildcard_import) @w`).matches(this.rootNode).length > 0);
+  }
+
+  /** The `x` of `name = x.name` when every binding of `name` visible from `node` is such an assignment. */
+  boundMethodReceiver(node: PyNode, name: string): PyNode | null {
+    const res = this.lookup(node, name);
+    if (!res || res.entries.length === 0) return null;
+    let obj: PyNode | null = null;
+    for (const e of res.entries) {
+      const r = e.kind === "var" ? e.rhs : undefined;
+      const rhs = r ? unwrapParens(r) : null;
+      if (!rhs || rhs.type !== "attribute" || rhs.childForFieldName("attribute")?.text !== name) return null;
+      obj = rhs.childForFieldName("object");
+    }
+    return obj;
+  }
+
   /** `self`/`cls` parameter of a method (or closure over one): the class it stands for. */
   private selfLike(id: PyNode): { cls: PyNode; form: "self" | "cls" } | null {
     const res = this.lookup(id, id.text);
@@ -925,16 +952,16 @@ class Analyzer {
     const name = id.text;
     const res = this.lookup(id, name);
     const unknown: Binding = { kind: "unknown" };
-    if (!res) return { binding: unknown, py: this.info("other") };
+    if (!res) return { binding: unknown, py: this.info("chain") }; // undefined here: star import or builtin, cannot tell
     const { info, entries } = res;
 
     if (entries.every((e) => e.kind === "import" && e.imp && !e.imp.star)) {
       const imps = entries.map((e) => e.imp!);
       const binding = this.combine(imps.map((i) => this.importBinding(i)));
       const named = imps.filter((i) => i.name !== undefined);
-      return { binding, py: named.length === imps.length ? this.info("instance", { className: named[0].name }) : this.info("other") };
+      return { binding, py: named.length === imps.length ? this.info("instance", { className: named[0].name }) : this.info("chain") };
     }
-    if (entries.some((e) => e.kind === "import")) return { binding: unknown, py: this.info("other") };
+    if (entries.some((e) => e.kind === "import")) return { binding: unknown, py: this.info("chain") };
 
     const self = this.selfLike(id);
     if (self) {
@@ -942,7 +969,7 @@ class Analyzer {
       return { binding: { kind: "local" }, py: this.info(self.form, encl ? { enclosingClass: encl } : {}) };
     }
 
-    if (entries.some((e) => e.kind === "opaque") && info.kind !== "module") return { binding: unknown, py: this.info("other") };
+    if (entries.some((e) => e.kind === "opaque")) return { binding: unknown, py: this.info("chain") };
 
     const localBinding: Binding = info.kind === "module" && entries.some((e) => e.kind === "var" || e.kind === "opaque") && !entries.every((e) => e.kind === "class") ? unknown : { kind: "local" };
     if (!this.isNarrowed(name)) {
@@ -1028,6 +1055,13 @@ export function findPythonUsagesInFile(filePath: string, names: string[], root: 
       const line = node.startPosition.row + 1;
       const text = node.text;
       if (capture.name === "direct") {
+        // `add_row = table.add_row; add_row(...)`: a call through a bound-method alias is a member call
+        const bound = wanted.has(text) ? analyzer.boundMethodReceiver(node, text) : null;
+        if (bound) {
+          const a = analyzer.analyzeReceiver(bound);
+          usages.push({ name: text, filePath, line, style: "member", receiver: a.receiver, binding: a.binding, py: a.py });
+          continue;
+        }
         for (const r of analyzer.resolveDirect(node, text)) {
           if (!wanted.has(r.reported)) continue;
           usages.push({ name: r.reported, filePath, line, style: "direct", binding: r.binding });

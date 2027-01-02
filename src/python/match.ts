@@ -83,8 +83,8 @@ function methodVerdict(usage: UsageLocation, cls: string, ctx: PyMethodContext):
 const REEXPORT = /^\s*(from\s+\S+\s+import\b|import\s+\S|__all__\b)/m;
 
 /** Could package file `rel` (an `__init__.py`) forward names from other modules? Unreadable counts as yes. */
-function mayReexport(rel: string, roots: string[]): boolean {
-  if (!/(^|\/)__init__\.py$/.test(rel)) return false;
+function mayReexport(rel: string, roots: string[], name: string): boolean {
+  if (!/(^|\/)__init__\.py$/.test(rel)) return mentionsImportedName(rel, roots, name);
   for (const r of roots) {
     try {
       return REEXPORT.test(readFileSync(join(r, rel), "utf8"));
@@ -95,8 +95,22 @@ function mayReexport(rel: string, roots: string[]): boolean {
   return true;
 }
 
-function moduleHasChanged(files: string[], changedRel: string, roots: string[]): boolean {
-  return files.some((f) => f === changedRel || mayReexport(f, roots));
+/** A plain module can forward a name too: `from ._internal_utils import to_native_string` in utils.py. */
+function mentionsImportedName(rel: string, roots: string[], name: string): boolean {
+  const word = new RegExp(`\\b${name.replace(/[.*+?^${}()|[\]\\]/g, "\\$&")}\\b`);
+  for (const r of roots) {
+    try {
+      const text = readFileSync(join(r, rel), "utf8");
+      return word.test(text) && /^\s*from\s+\S+\s+import\b/m.test(text);
+    } catch {
+      // try the next root
+    }
+  }
+  return false;
+}
+
+function moduleHasChanged(files: string[], changedRel: string, roots: string[], name: string): boolean {
+  return files.some((f) => f === changedRel || mayReexport(f, roots, name));
 }
 
 /**
@@ -124,18 +138,20 @@ export function isPythonUsageOfSymbol(
 
   if (usage.style === "member") {
     switch (binding.kind) {
-      case "module": return moduleHasChanged(binding.files, changedRel, roots);
+      case "module": return moduleHasChanged(binding.files, changedRel, roots, symbol.name);
       case "package": return false;
-      case "local": return usage.py?.form === "chain";
+      case "local": return false; // `self.x.f()`, `param.a.f()`: an attribute of a local value is not a module
       default: {
+        // `x.helper()` where x is a parameter, local or module variable that is not a module: not the function.
+        // Receivers whose origin is unknowable (dynamic imports, star imports, subscripts) have form "chain".
         const f = usage.py?.form;
-        return !(f === "self" || f === "cls" || f === "super" || f === "instance" || f === "annotated");
+        return f === "chain" || f === undefined;
       }
     }
   }
 
   switch (binding.kind) {
-    case "module": return moduleHasChanged(binding.files, changedRel, roots);
+    case "module": return moduleHasChanged(binding.files, changedRel, roots, symbol.name);
     case "package": return false;
     case "local": return usageRel === changedRel;
     default: return true;

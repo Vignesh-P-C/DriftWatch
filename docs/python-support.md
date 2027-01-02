@@ -62,7 +62,7 @@ export type PyResolved =
   `super().foo()` is `member` with receiver info.
 - Direct call binding: shadowing by params/assignments/for/with/except/comprehension targets/global/nonlocal/nested defs/lambda params/walrus
   in the enclosing scopes means `local` (decided like TS: nested local shadows an import); top-level `def`/`class`/assignment of a callable
-  in the same file means `local`; imported means the resolved import; builtins and everything else mean `unknown`.
+  in the same file means `local`; imported means the resolved import; a builtin name (`open`, `len`, ...) with no binding and no `from x import *` in the file is `package` (provably not repo code); everything else undefined means `unknown`.
 - Member call: `receiver` is the leftmost identifier; its binding is computed the same way. Receiver form goes in `UsageLocation.py`:
   `{ form: "self" | "cls" | "super" | "instance" | "annotated" | "chain" | "other"; className?: string; enclosingClass?: string; typeNames?: string[] }`.
 - Call sites only (calls, decorators `@foo` / `@foo(...)`, and `foo` passed as an argument are NOT call sites except decorators).

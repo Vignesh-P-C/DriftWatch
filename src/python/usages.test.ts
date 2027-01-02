@@ -256,9 +256,9 @@ describe("member receivers", () => {
     const u = find(`class B:\n    def __init__(self):\n        self.a = Cls()\nclass A(B):\n    def m(self):\n        self.a.foo()\n`);
     expect(u[0].py?.typeNames).toEqual(["Cls"]);
   });
-  it("call results, subscripts and unknown receivers are other/chain", () => {
+  it("call results, subscripts and unknown receivers are chain (origin unknowable)", () => {
     const u = find(`make().foo()\nx[0].foo()\nunknown.foo()\n`);
-    expect(u.map((x) => x.py?.form)).toEqual(["chain", "chain", "other"]);
+    expect(u.map((x) => x.py?.form)).toEqual(["chain", "chain", "chain"]);
   });
   it("receiver is the leftmost identifier", () => {
     expect(find(`a.b.c.foo()\n`)[0].receiver).toBe("a");
