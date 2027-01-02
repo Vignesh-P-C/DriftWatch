@@ -18,13 +18,40 @@ function toRelativePosix(root: string, filePath: string): string {
   return relative(root, filePath).split(sep).join("/");
 }
 
+/** Bases that are never repo classes under an alias: builtins and the common stdlib base types. */
+const LIBRARY_BASES = new Set([
+  "dict", "list", "set", "frozenset", "tuple", "str", "bytes", "int", "float", "bool", "type", "Enum", "IntEnum", "StrEnum", "Flag",
+  "IntFlag", "TypedDict", "NamedTuple", "OrderedDict", "defaultdict", "Counter", "UserDict", "UserList", "Thread", "Mapping", "Sequence",
+]);
+
+/**
+ * Some ancestor is named but not declared as a class in the worktree (an aliased import of a repo class, a
+ * library class): it could still lead to the class we care about, so the receiver cannot be ruled out.
+ */
+function hasUnknownBase(cls: string, index: PyClassIndex): boolean {
+  const seen = new Set<string>();
+  const stack = [cls];
+  while (stack.length) {
+    for (const b of index.supers.get(stack.pop()!) ?? []) {
+      if (seen.has(b)) continue;
+      seen.add(b);
+      if (!index.classes.has(b)) {
+        if (LIBRARY_BASES.has(b) || /(Error|Exception|Warning)$/.test(b)) continue;
+        return true;
+      }
+      stack.push(b);
+    }
+  }
+  return false;
+}
+
 /** strong: tied to the changed class; weak: no evidence either way (kept); no: ruled out. */
 type Verdict = "strong" | "weak" | "no";
 
 function typeVerdict(name: string, related: Set<string>, index: PyClassIndex): Verdict {
   if (related.has(name)) return "strong";
   // structural / virtual subclassing: anything may satisfy these, and computed bases hide ancestors
-  if (index.protocols.has(name) || index.abcs.has(name) || pyHasOpaqueAncestry(name, index)) return "weak";
+  if (index.protocols.has(name) || index.abcs.has(name) || pyHasOpaqueAncestry(name, index) || hasUnknownBase(name, index)) return "weak";
   if (index.classes.has(name)) return "no";
   return "weak"; // library class, alias, undeclared name: cannot tell
 }
@@ -39,7 +66,7 @@ function methodVerdict(usage: UsageLocation, cls: string, ctx: PyMethodContext):
       const encl = py.enclosingClass;
       if (!encl) return "weak";
       if (related.has(encl)) return "strong";
-      return pyHasOpaqueAncestry(encl, ctx.index) ? "weak" : "no";
+      return pyHasOpaqueAncestry(encl, ctx.index) || hasUnknownBase(encl, ctx.index) ? "weak" : "no";
     }
     case "instance": case "annotated": {
       const names = py.typeNames?.length ? py.typeNames : py.className ? [py.className] : [];

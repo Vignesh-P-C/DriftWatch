@@ -1,4 +1,5 @@
-import { readFileSync } from "node:fs";
+import { readFileSync, statSync } from "node:fs";
+import { join } from "node:path";
 import type { Binding, PyReceiverInfo, UsageLocation } from "../graph/usage.js";
 import { indexPythonTree, PyClassIndex } from "./classes.js";
 import type { PyImport } from "./imports.js";
@@ -140,6 +141,13 @@ function importsOfStatement(node: PyNode, up: Up): PyImport[] {
   return out;
 }
 
+/** `importlib.import_module(...)` / `__import__(...)`: yields a module chosen at run time, so anything may follow. */
+function isDynamicImport(n: PyNode | null): boolean {
+  if (n?.type !== "call") return false;
+  const f = n.childForFieldName("function");
+  return !!f && /^(importlib\.)?(import_module|__import__)$/.test(f.text);
+}
+
 const STACK_STOP = new Set(["function_definition", "class_definition", "lambda"]);
 
 // ------------------------------------------------------------------ type evidence
@@ -193,6 +201,8 @@ class Analyzer {
   private narrowed?: Set<string>;
   private fileClasses?: Map<string, PyNode[]>;
   private parents?: Map<number, PyNode>;
+  /** local import name -> wanted symbol it renames in the module it is imported from */
+  reexported = new Map<string, string>();
 
   /**
    * Parent of a node. tree-sitter's own `.parent` walks down from the root through every sibling, which is
@@ -327,7 +337,7 @@ class Analyzer {
     }
 
     const rhsEntry = (rhs: PyNode | null, ann?: PyNode): Entry =>
-      rhs?.type === "lambda" && !ann ? { kind: "lambda" } : { kind: "var", ann, rhs: rhs ?? undefined };
+      isDynamicImport(rhs) ? { kind: "opaque" } : rhs?.type === "lambda" && !ann ? { kind: "lambda" } : { kind: "var", ann, rhs: rhs ?? undefined };
 
     while (kind !== "comp" && stack.length) {
       const [n, comp] = stack.pop()!;
@@ -536,7 +546,7 @@ class Analyzer {
       const groups = new Map<string, Binding[]>();
       for (const e of imports) {
         const imp = e.imp!;
-        const reported = imp.name ?? name;
+        const reported = (imp.name !== undefined ? this.reexported.get(imp.name) : undefined) ?? imp.name ?? name;
         const b: Binding = imp.name === undefined ? { kind: "unknown" } : this.importBinding(imp);
         const g = groups.get(reported);
         if (g) g.push(b);
@@ -674,6 +684,7 @@ class Analyzer {
     if (c.type === "attribute") {
       const root = leftmostIdentifier(c);
       const last = c.childForFieldName("attribute")?.text;
+      if (last === "import_module") return UNKNOWN_TYPES();
       if (!root || !last || depth > 8) return UNKNOWN_TYPES();
       const res = this.lookup(c, root);
       if (!res || !res.entries.every((e) => e.kind === "import" && e.imp)) return UNKNOWN_TYPES();
@@ -931,6 +942,8 @@ class Analyzer {
       return { binding: { kind: "local" }, py: this.info(self.form, encl ? { enclosingClass: encl } : {}) };
     }
 
+    if (entries.some((e) => e.kind === "opaque") && info.kind !== "module") return { binding: unknown, py: this.info("other") };
+
     const localBinding: Binding = info.kind === "module" && entries.some((e) => e.kind === "var" || e.kind === "opaque") && !entries.every((e) => e.kind === "class") ? unknown : { kind: "local" };
     if (!this.isNarrowed(name)) {
       const typed = this.typedInfo(this.typesOfEntries(entries));
@@ -944,6 +957,38 @@ class Analyzer {
 
 function escapeForRegex(name: string): string {
   return name.replace(/[.*+?^${}()|[\]\\]/g, "\\$&");
+}
+
+/**
+ * Plain `from m import Y` imports whose target module renames a wanted symbol to Y (`X as Y`).
+ * One level only; the scan reads each candidate file at most once per call and skips large ones.
+ */
+function reexportAliases(rootNode: PyNode, wanted: Set<string>, filePath: string, root: string): Map<string, string> {
+  const out = new Map<string, string>();
+  const wantedAlt = [...wanted].map(escapeForRegex).join("|");
+  const fromImports = pyQuery(`(import_from_statement) @s`).matches(rootNode).flatMap((m) => importsOfStatement(m.captures[0].node, (n) => n.parent));
+  for (const imp of fromImports) {
+    if (!imp.name || wanted.has(imp.name) || out.has(imp.name)) continue;
+    let files: string[] = [];
+    try {
+      const r = resolveImport({ local: imp.local, module: imp.module, level: imp.level }, filePath, root);
+      if (r.kind === "module") files = r.files.slice(0, 8);
+    } catch {
+      continue;
+    }
+    const re = new RegExp(`\\b(${wantedAlt})\\s+as\\s+${escapeForRegex(imp.name)}\\b`);
+    for (const f of files) {
+      try {
+        const abs = join(root, f);
+        if (statSync(abs).size > 1024 * 1024) continue;
+        const m = re.exec(readFileSync(abs, "utf8"));
+        if (m) { out.set(imp.name, m[1]); break; }
+      } catch {
+        // unreadable: no alias evidence
+      }
+    }
+  }
+  return out;
 }
 
 export function findPythonUsagesInFile(filePath: string, names: string[], root: string, index?: PyClassIndex): UsageLocation[] {
@@ -960,6 +1005,9 @@ export function findPythonUsagesInFile(filePath: string, names: string[], root: 
     const a = m.captures.find((c) => c.name === "a")!.node.text;
     if (wanted.has(n)) aliases.add(a);
   }
+  // `from pkg import Motor` where pkg/__init__.py says `from .core import Engine as Motor`
+  const reexported = reexportAliases(rootNode, wanted, filePath, root);
+  for (const a of reexported.keys()) aliases.add(a);
   const pattern = `^(${[...wanted, ...aliases].map(escapeForRegex).join("|")})$`;
   const query = pyQuery(`
     (call function: (identifier) @direct (#match? @direct "${pattern}"))
@@ -969,6 +1017,7 @@ export function findPythonUsagesInFile(filePath: string, names: string[], root: 
   `);
 
   const analyzer = new Analyzer(filePath, rootNode, root);
+  analyzer.reexported = reexported;
   const usages: UsageLocation[] = [];
   const seen = new Set<number>();
   for (const match of query.matches(rootNode)) {
